@@ -1,24 +1,23 @@
 # Backlog — workflow-script-harness
 
-Convention: backlog-system (`~/projects/backlog-system/docs/convention.md`).
+Open work only, following the `backlog-system` convention (`~/projects/backlog-system/docs/convention.md`). Kinds in the title: WORK, EPIC, MEASURE, DECISION, EXTERNAL. Decisions live in `docs/decisions/`.
 
-## Nu
+## Now
 
-Geen.
+None.
 
-## Volgende
+## Next
 
-Geen.
+None.
 
-## Geblokkeerd
+## Blocked
 
-Geen.
+None.
 
+## Planned
 
-## Gepland
-
-Geen.
+None.
 
 ## Later
 
-Geen.
+None.
