@@ -86,6 +86,8 @@
     "onbekend"
   ],
   "now_repos_max": 3,
+  "sync_as_errors": true,
+  "backlog_max_bytes": 40000,
   "commitment_register": "",
   "commitment_open_prefix": "bevestigd",
   "commitment_done_word": "afgerond",

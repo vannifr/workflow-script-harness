@@ -12,12 +12,19 @@ import tasks as tk  # noqa: E402
 
 ITEM_START = re.compile(r"^- \[(.)\] ")
 ITEM = re.compile(r"^- \[ \] \*\*(.+?)\*\* \(([^)]*)\)(?: — |$)")
-DETAIL = re.compile(r"^\s+- (Probleem|Meerwaarde|Oplossing):\s*\S")
+DETAIL = re.compile(r"^\s+- (Probleem|Problem|Meerwaarde|Value|Oplossing|Solution):\s*\S")
+DETAIL_ALIAS = {"Problem": "Probleem", "Value": "Meerwaarde", "Solution": "Oplossing"}
 DETAIL_KEYS = ("Probleem", "Meerwaarde", "Oplossing")
 DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 MONTH = re.compile(r"^\d{4}-(0[1-9]|1[0-2])(,\s.*)?$")
 TASK_LINK = re.compile(r"^TASK-(\d+)$")
 LEGACY_BACKLOG_NAMES = ("backlog.md",)
+DECISION_FILE = re.compile(r"^(\d{4}-\d{2}-\d{2}|\d{4})-.+\.md$")
+DECISION_STATUS = re.compile(r"^Status: (proposed|accepted|rejected|obsolete|superseded by \S.*?|voorgesteld|geaccepteerd|afgewezen|vervangen door \S.*?)( \(.+\))?$")
+DECISION_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+DECISION_SECTION_SETS = (("Context", "Decision", "Consequences", "Revisit if"), ("Context", "Besluit", "Gevolgen", "Herzien als"))
+DECISION_SECTIONS = DECISION_SECTION_SETS[0]
+GRANDFATHERED_FILE = "GRANDFATHERED"
 
 
 load_config = tk.load_config
@@ -89,7 +96,7 @@ def check_file(name, path, config):
     for number, line in enumerate(lines, 1):
         heading = re.match(r"^## (.+?)\s*$", line)
         if heading:
-            title = heading.group(1)
+            title = tk.canonical_section(heading.group(1))
             if title not in sections:
                 errors.append("%s:%d: unknown section '%s' (allowed: %s)" % (name, number, title, ", ".join(sections)))
                 section = None
@@ -101,7 +108,7 @@ def check_file(name, path, config):
             seen.append(title)
             section = title
             continue
-        if marker and section is not None and line.strip() == marker:
+        if marker and section is not None and line.strip() in (marker, "None."):
             markers[section] += 1
             continue
         start = ITEM_START.match(line)
@@ -130,7 +137,7 @@ def check_file(name, path, config):
                 break
             found = DETAIL.match(follow)
             if found:
-                detail.append(found.group(1))
+                detail.append(DETAIL_ALIAS.get(found.group(1), found.group(1)))
         items.append({"detail": detail, "title": match.group(1), "section": section, "deadline": deadline, "task": task_id, "where": where, "parked": parked, "trigger": bool(re.search(r"(^| · )trigger:\s*[^\s·]", match.group(2)))})
         if deadline:
             deadlines.append((deadline, match.group(1)))
@@ -432,7 +439,7 @@ def check_commitments(instance, projects, config):
     open_prefix = config.get("commitment_open_prefix", "bevestigd").lower()
     done_word = config.get("commitment_done_word", "afgerond")
     tasks_by_id = {}
-    for t in tk.load_tasks(instance):
+    for t in tk.load_all_tasks(instance):
         m = re.match(r"^TASK-0*(\d+)$", t["id"].upper())
         if m:
             tasks_by_id["TASK-" + m.group(1)] = t
@@ -545,10 +552,80 @@ def check_agents(name, root, config):
     return problems
 
 
+def read_grandfathered(folder):
+    listing = folder / GRANDFATHERED_FILE
+    if listing.is_symlink() or not listing.is_file():
+        return set()
+    lines = listing.read_text(encoding="utf-8", errors="replace").splitlines()
+    return {line.strip() for line in lines if line.strip() and not line.startswith("#")}
+
+
+def check_decisions(name, root):
+    folder = Path(root) / "docs" / "decisions"
+    if folder.is_symlink():
+        return ["%s: docs/decisions is a symlink; not followed" % name]
+    if not folder.is_dir():
+        return []
+    problems = []
+    try:
+        entries = sorted(folder.iterdir())
+    except OSError as exc:
+        return ["%s: cannot read docs/decisions: %s" % (name, exc)]
+    grandfathered = read_grandfathered(folder)
+    for path in entries:
+        if not DECISION_FILE.match(path.name):
+            continue
+        label = "%s: docs/decisions/%s" % (name, path.name)
+        if path.is_symlink():
+            problems.append("%s: symlink; not followed" % label)
+            continue
+        if not path.is_file():
+            continue
+        try:
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError as exc:
+            problems.append("%s: cannot read: %s" % (label, exc))
+            continue
+        if not lines or not re.match(r"^# \S", lines[0]):
+            problems.append("%s: first line is not a '# title' heading" % label)
+        rest = [line for line in lines[1:] if line.strip()]
+        if not rest or not DECISION_STATUS.match(rest[0]):
+            problems.append("%s: 'Status:' line missing after the title or invalid (proposed, accepted, superseded by <note>, rejected, obsolete)" % label)
+        sections = []
+        fence = None
+        for line in lines[1:]:
+            opener = DECISION_FENCE.match(line)
+            if opener:
+                marker = opener.group(1)
+                if fence is None:
+                    fence = marker
+                elif marker[0] == fence[0] and len(marker) >= len(fence) and not line.strip().strip(marker[0]):
+                    fence = None
+            elif fence is None and line.startswith("## "):
+                sections.append(line[3:].strip())
+        if path.name not in grandfathered and sections not in [list(option) for option in DECISION_SECTION_SETS]:
+            problems.append("%s: sections are %s, expected exactly %s in that order" % (label, sections or "none", list(DECISION_SECTIONS)))
+    return problems
+
+
 def split_agents(problems, config):
     if config.get("agents_check_level", "warning") == "error":
         return problems, []
     return [], problems
+
+
+def check_size(name, path, config):
+    limit = config.get("backlog_max_bytes", 40000)
+    size = len(Path(path).read_bytes())
+    if size > limit:
+        return ["%s: BACKLOG.md is %d bytes, above the %d-byte limit (prune it)" % (name, size, limit)]
+    if size > limit * 0.9:
+        return ["%s: BACKLOG.md is %d bytes, within 10%% of the %d-byte limit of backlog-next (prune it)" % (name, size, limit)]
+    return []
+
+
+def is_sync(warning):
+    return any(p.search(warning) for p in SYNC_PATTERNS)
 
 
 def check_instance(instance, projects, today=None):
@@ -592,6 +669,7 @@ def check_instance(instance, projects, today=None):
         warnings.extend("%s: parked item has no 'trigger:' (say when to pick it up)" % i["where"] for i in items if i["parked"] and not i["trigger"])
         warnings.extend(check_source_refs(name, path, projects / name, projects))
         warnings.extend(check_staleness(name, path, today, config.get("stale_days", 30)))
+        warnings.extend(check_size(name, path, config))
         agents_errors, agents_warnings = split_agents(check_agents(name, projects / name, config), config)
         errors.extend(agents_errors)
         warnings.extend(agents_warnings)
@@ -624,6 +702,31 @@ def check_instance(instance, projects, today=None):
     return errors, warnings
 
 
+SYNC_PATTERNS = [re.compile(p) for p in (
+    r"is not a task in the instance$",
+    r"instance task is not linked from the ",
+    r" is Blocked but the item is in ",
+    r"item is in .+ but .+ has status ",
+    r" is Parked but the item has no 'parked",
+    r"item is parked but .+ has status ",
+    r": deadline differs, item ",
+    r" is Done but the item is still listed ",
+    r"^TASK-\d+: reference '.*' does not exist$",
+    r" refers to TASK-\d+, which does not exist$",
+    r" names no TASK-<n> in ",
+    r" is Done but the request is still ",
+    r"^inventory\.txt: git repo '.*' in the projects directory is not classified$",
+)]
+
+
+def promote_sync(errors, warnings, config):
+    if not config.get("sync_as_errors", True):
+        return list(errors), list(warnings)
+    promoted = [w for w in warnings if any(p.search(w) for p in SYNC_PATTERNS)]
+    kept = [w for w in warnings if w not in promoted]
+    return list(errors) + promoted, kept
+
+
 def check_single(path, name):
     errors, _, _ = check_file(name, Path(path), load_config())
     return errors
@@ -635,6 +738,7 @@ def main(argv=None):
     group.add_argument("--instance", help="instance directory with repos.txt and backlog/tasks")
     group.add_argument("--file", help="validate a single BACKLOG.md")
     group.add_argument("--agents-dir", help="check AGENTS.md and CLAUDE.md of a single repo directory (use with --name)")
+    group.add_argument("--decisions-dir", help="check docs/decisions/YYYY-MM-DD-*.md of a single repo directory (use with --name)")
     parser.add_argument("--instance-only", action="store_true", help="with --instance: check only the instance (tasks, config), not the repos")
     parser.add_argument("--name", help="repo name for --file (default: parent directory name)")
     parser.add_argument("--projects-dir", help="directory holding the repos (default: parent of the instance)")
@@ -643,12 +747,18 @@ def main(argv=None):
         directory = Path(args.agents_dir).resolve()
         config = load_config()
         errors, warnings = split_agents(check_agents(args.name or directory.name, directory, config), config)
+    elif args.decisions_dir:
+        directory = Path(args.decisions_dir).resolve()
+        errors, warnings = check_decisions(args.name or directory.name, directory), []
     elif args.instance and args.instance_only:
-        errors, warnings = check_instance_only(Path(args.instance).resolve())
+        instance = Path(args.instance).resolve()
+        errors, warnings = check_instance_only(instance)
+        errors, warnings = promote_sync(errors, warnings, load_config(instance))
     elif args.instance:
         instance = Path(args.instance).resolve()
         projects = Path(args.projects_dir).resolve() if args.projects_dir else instance.parent
         errors, warnings = check_instance(instance, projects)
+        errors, warnings = promote_sync(errors, warnings, load_config(instance))
     else:
         path = Path(args.file).resolve()
         errors, warnings = check_single(path, args.name or path.parent.name), []

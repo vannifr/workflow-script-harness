@@ -5,6 +5,11 @@ from pathlib import Path
 
 DEFAULTS_FILE = Path(__file__).resolve().parent.parent / "convention.json"
 OVERRIDE_NAME = "backlog-convention.json"
+SECTION_ALIAS = {"Now": "Nu", "Next": "Volgende", "Blocked": "Geblokkeerd", "Planned": "Gepland"}
+
+
+def canonical_section(title):
+    return SECTION_ALIAS.get(title, title)
 INSTANCE_KEYS = ("commitment_register",)
 NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 FOLDED = (">-", ">", "|", "|-")
@@ -260,6 +265,15 @@ def parse_task(path):
 def load_tasks(instance):
     tasks = []
     for path in sorted((Path(instance) / "backlog" / "tasks").glob("*.md")):
+        task = parse_task(path)
+        if task:
+            tasks.append(task)
+    return tasks
+
+
+def load_all_tasks(instance):
+    tasks = load_tasks(instance)
+    for path in sorted((Path(instance) / "backlog" / "completed").glob("*.md")):
         task = parse_task(path)
         if task:
             tasks.append(task)
