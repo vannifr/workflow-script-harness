@@ -1,8 +1,7 @@
 #!/bin/sh
-# Dat nogmaals, plus het langzamere/netwerk-afhankelijke deel
-# (zie ci-lokaal-parity-skill). env-guard/gitleaks draaien al in
-# pre-commit; hier enkel het netwerkafhankelijke deel (SonarQube).
+# Repeats the verify, plus the slower/network-dependent part
+# (see the ci-local-parity skill). env-guard/gitleaks already run in
+# pre-commit; here only the network-dependent part (SonarQube) stays outside the stamp.
 set -e
-./scripts/verify.sh
-./scripts/verify.sh coverage
+sh scripts/verify-stamp.sh sh -c "./scripts/verify.sh && ./scripts/verify.sh coverage"
 ./scripts/local-ci-checks.sh sonarqube
